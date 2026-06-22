@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Live Microphone Stream</title>
+</head>
+<body style="font-family: sans-serif; text-align: center; padding-top: 50px;">
+
+    <h2>Real-Time Microphone Ingestion</h2>
+    <button id="startBtn" style="padding: 10px 20px; font-size: 16px; background-color: green; color: white; border: none; cursor: pointer;">Start Recording</button>
+    <button id="stopBtn" style="padding: 10px 20px; font-size: 16px; background-color: red; color: white; border: none; cursor: pointer;" disabled>Stop Recording</button>
+    <p id="status">Status: Disconnected</p>
+
+    <script>
+        let ws;
+        let audioContext;
+        let processor;
+        let micStream;
+
+        const startBtn = document.getElementById('startBtn');
+        const stopBtn = document.getElementById('stopBtn');
+        const statusText = document.getElementById('status');
+
+        startBtn.onclick = async () => {
+            // 1. Establish live WebSocket connection to our FastAPI backend
+            ws = new WebSocket('ws://127.0.0.1:8000/ws/v1/stream');
+            ws.binaryType = 'arraybuffer'; // Tells browser to send pure binary data blocks
+
+            ws.onopen = async () => {
+                statusText.innerText = "Status: Connected! Streaming audio...";
+                startBtn.disabled = true;
+                stopBtn.disabled = false;
+
+                // 2. Ask the user for permission to access their microphone hardware
+                micStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+                
+                // 3. Initialize Audio Engine forcing a downsample to 16kHz to match the server
+                audioContext = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+                const source = audioContext.createMediaStreamSource(micStream);
+                
+                // 4. Create a processing script block that listens to 4096 audio frames at a time
+                processor = audioContext.createScriptProcessor(4096, 1, 1);
+
+                processor.onaudioprocess = (e) => {
+                    const inputData = e.inputBuffer.getChannelData(0); // Get raw floating numbers from mic
+                    
+                    // 5. Convert Float32 numbers down to standard 16-bit integers (PCM Int16)
+                    const pcmBuffer = new Int16Array(inputData.length);
+                    for (let i = 0; i < inputData.length; i++) {
+                        pcmBuffer[i] = Math.max(-1, Math.min(1, inputData[i])) * 0x7FFF;
+                    }
+
+                    // 6. Instantly send the binary packet down the open WebSocket pipe
+                    if (ws.readyState === WebSocket.OPEN) {
+                        ws.send(pcmBuffer.buffer);
+                    }
+                };
+
+                // Connect the microphone stream down into our data processor
+                source.connect(processor);
+                processor.connect(audioContext.destination);
+            };
+        };
+
+        stopBtn.onclick = () => {
+            statusText.innerText = "Status: Stopping stream...";
+            
+            // Turn off microphone hardware and processing loops safely
+            if (processor) processor.disconnect();
+            if (micStream) micStream.getTracks().forEach(track => track.stop());
+            if (audioContext) audioContext.close();
+            if (ws) ws.close(); // Closing the WebSocket triggers the server to compile the file
+
+            startBtn.disabled = false;
+            stopBtn.disabled = true;
+            statusText.innerText = "Status: Stream closed safely.";
+        };
+    </script>
+</body>
+</html>
